@@ -48,7 +48,7 @@ flowchart TB
   secret -. "env / init.sql" .-> db
 ```
 
-> PostgreSQL status: **deployed** (manifests applied on 2026-10-19). Persistence check: **TODO — mark "verified" only after section Evidence is filled with real output.**
+> PostgreSQL status: **deployed** (manifests applied on 2026-10-19). Persistence check: **verified** on 2026-11-26 (quote retrieved after database Pod replacement, same PVC).
 
 ## Evidence
 
@@ -58,20 +58,22 @@ flowchart TB
 
 ```
 $ kubectl get pvc quote-db-data
-TODO quote-db-data   Bound   pvc-...   1Gi   RWO   local-path
+NAME            STATUS   VOLUME                                     CAPACITY   ACCESS MODES   STORAGECLASS   AGE
+quote-db-data   Bound    pvc-77af6d5e-cd8c-4a9e-ade4-8d6c69fcd625   1Gi        RWO            local-path     37d
 
 $ kubectl get pods -l app=quote-db
-TODO quote-db-<old>   1/1   Running
+NAME                        READY   STATUS    RESTARTS       AGE
+quote-db-5b8cdcd9b5-c7bck   1/1     Running   1 (8m9s ago)   37d
 ```
 
 **Quote inserted through the app** (port-forward `svc/quote-app 8080:80`)
 
 ```
 $ quote_marker="res509-$(date +%s)"; echo "$quote_marker"
-TODO res509-...
+res509-1795677414
 $ curl --fail --data-urlencode "author=RES509" --data-urlencode "text=$quote_marker" http://127.0.0.1:8080/quotes
 $ curl --fail http://127.0.0.1:8080/ -o /tmp/res509-quotes.html && grep -F "$quote_marker" /tmp/res509-quotes.html
-TODO <line containing res509-...>
+    <div>res509-1795677414</div>
 ```
 
 **After database Pod replacement (same PVC)**
@@ -79,14 +81,15 @@ TODO <line containing res509-...>
 ```
 $ kubectl rollout restart deployment/quote-db && kubectl rollout status deployment/quote-db --timeout=180s
 $ kubectl get pods -l app=quote-db
-TODO quote-db-<new>   1/1   Running
+NAME                        READY   STATUS    RESTARTS   AGE
+quote-db-5555dcb588-xnl46   1/1     Running   0          8s
 $ curl --fail http://127.0.0.1:8080/ -o /tmp/res509-quotes-after.html && grep -F "$quote_marker" /tmp/res509-quotes-after.html
-TODO <same line containing res509-...>
+    <div>res509-1795677414</div>
 ```
 
-Result: old Pod `TODO` → new Pod `TODO`; the marker is found before **and** after → the data lives in the PVC, not in the container.
+Result: old Pod `quote-db-5b8cdcd9b5-c7bck` → new Pod `quote-db-5555dcb588-xnl46`; the marker `res509-1795677414` is found before **and** after → the data lives in the PVC, not in the container.
 
-> If this check cannot be completed: replace the block above with the last successful checkpoint (e.g. "PVC Bound and quote-db 1/1") and the actual blocker.
+Observation: the first read right after the replacement failed (`curl: (52) Empty reply from server`), then the port-forward stopped (`Failed to connect`). The app kept connections to the old database Pod and had to recover; after restarting the port-forward, the page answered again. The data survived, but the app is not resilient to a database restart.
 
 ## Boundaries
 
@@ -97,4 +100,5 @@ Result: old Pod `TODO` → new Pod `TODO`; the marker is found before **and** af
 ## Next action / main limitation
 
 - **Main limitation:** the whole system runs on one VM with `local-path` storage, so the node and its disk are single points of failure: three app replicas protect against a Pod crash, not against losing the VM.
+- **Observed limitation:** replacing the database Pod briefly broke the app (empty reply, then the port-forward had to be restarted): the app does not reconnect cleanly to PostgreSQL, and its `/health` readiness probe does not check the database.
 - **Next action:** add database backups (e.g. a scheduled `pg_dump` stored outside the VM) before considering a multi-node cluster with replicated storage (Lab 62).
